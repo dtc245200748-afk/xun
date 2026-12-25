@@ -1,0 +1,102 @@
+from flask import Flask, request, jsonify
+import pymysql
+import pika
+import json
+
+app = Flask(__name__)
+
+# === Cấu hình ===
+DB_CONFIG = {
+    "host": "localhost",
+    "user": "root",
+    "password": "",  # Nhập mật khẩu MySQL của bạn
+    "database": "grading_system",
+    "charset": "utf8mb4"
+}
+
+RABBITMQ_HOST = "localhost"
+
+# === Kết nối CSDL ===
+def get_db():
+    return pymysql.connect(**DB_CONFIG)
+
+# === API ===
+
+# 1. Lấy danh sách bài tập
+@app.route('/assignments', methods=['GET'])
+def get_assignments():
+    try:
+        db = get_db()
+        cur = db.cursor(pymysql.cursors.DictCursor)
+        cur.execute("SELECT * FROM assignments")
+        return jsonify({"success": True, "data": cur.fetchall()})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+    finally:
+        cur.close()
+        db.close()
+
+        
+# 2. Nộp bài tập
+@app.route('/assignments/<int:aid>/submissions', methods=['POST'])
+def submit(aid):
+    try:
+        data = request.json
+        sid = data.get('studentId')
+        content = data.get('content')
+
+        if not sid or not content:
+            return jsonify({"success": False, "error": "Thiếu studentId hoặc content"}), 400
+
+        db = get_db()
+        cur = db.cursor()
+        cur.execute("INSERT INTO submissions (student_id, assignment_id, content) VALUES (%s, %s, %s)",
+                    (sid, aid, content))
+        sub_id = cur.lastrowid
+        db.commit()
+        # Gửi vào RabbitMQ
+        conn = pika.BlockingConnection(pika.ConnectionParameters(RABBITMQ_HOST))
+        ch = conn.channel()
+        ch.queue_declare(queue='grading_queue', durable=True)
+        ch.basic_publish(exchange='', routing_key='grading_queue',
+                         body=json.dumps({"submission_id": sub_id}),
+                         properties=pika.BasicProperties(delivery_mode=2))
+        conn.close()
+        return jsonify({"success": True, "submissionId": sub_id}), 201
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+    finally:
+        cur.close()
+        db.close()
+# 3. Xem chi tiết bài nộp
+@app.route('/submissions/<int:sid>', methods=['GET'])
+def get_submission(sid):
+    try:
+        db = get_db()
+        cur = db.cursor(pymysql.cursors.DictCursor)
+        cur.execute("SELECT * FROM submissions WHERE id = %s", (sid,))
+        res = cur.fetchone()
+        if not res:
+            return jsonify({"success": False, "error": "Không tìm thấy"}), 404
+        return jsonify({"success": True, "data": res})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+    finally:
+        cur.close()
+        db.close()
+# 4. Xem bài nộp theo sinh viên
+@app.route('/students/<int:sid>/submissions', methods=['GET'])
+def get_student_subs(sid):
+    try:
+        db = get_db()
+        cur = db.cursor(pymysql.cursors.DictCursor)
+        cur.execute("SELECT * FROM submissions WHERE student_id = %s ORDER BY submitted_at DESC", (sid,))
+        return jsonify({"success": True, "data": cur.fetchall()})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+    finally:
+        cur.close()
+        db.close()
+if __name__ == '__main__':
+    print("🚀 API chạy tại http://localhost:5000")
+    app.run(port=5000, debug=True)
