@@ -1,0 +1,62 @@
+import pymysql
+import pika
+import json
+import time
+
+DB_CONFIG = {
+    "host": "localhost",
+    "user": "root",
+    "password": "",  # Nhập mật khẩu MySQL của bạn
+    "database": "grading_system",
+    "charset": "utf8mb4"
+}
+RABBITMQ_HOST = "localhost"
+
+def grade(content):
+    words = len(content.split())
+    score = min(10.0, round(words / 8, 1))
+    fb = f"{words} từ → Điểm: {score}/10 — {'Tốt!' if score>=8 else 'Cố gắng hơn!' if score>=5 else 'Cần cải thiện'}"
+    return score, fb
+
+def callback(ch, method, props, body):
+    data = json.loads(body)
+    sub_id = data['submission_id']
+    print(f"\n🔄 Đang chấm bài #{sub_id}...")
+
+    db = pymysql.connect(**DB_CONFIG)
+    cur = db.cursor()
+
+    # Đang chấm
+    cur.execute("UPDATE submissions SET status='Grading' WHERE id=%s", (sub_id,))
+    db.commit()
+
+    # Lấy nội dung & chấm
+    cur.execute("SELECT content FROM submissions WHERE id=%s", (sub_id,))
+    content = cur.fetchone()[0]
+    time.sleep(2)
+    score, fb = grade(content)
+    # Lưu kết quả
+    cur.execute("UPDATE submissions SET status='Graded', score=%s, feedback=%s WHERE id=%s",
+                (score, fb, sub_id))
+    db.commit()
+    # Thông báo
+    conn = pika.BlockingConnection(pika.ConnectionParameters(RABBITMQ_HOST))
+    ch2 = conn.channel()
+    ch2.queue_declare(queue='notification_queue', durable=True)
+    ch2.basic_publish(exchange='', routing_key='notification_queue',
+                      body=json.dumps({"submissionId": sub_id, "score": score, "feedback": fb}))
+    conn.close()
+    print(f"✅ Bài #{sub_id} — Điểm: {score}/10")
+    cur.close()
+    db.close()
+    ch.basic_ack(delivery_tag=method.delivery_tag)
+def main():
+    conn = pika.BlockingConnection(pika.ConnectionParameters(RABBITMQ_HOST))
+    ch = conn.channel()
+    ch.queue_declare(queue='grading_queue', durable=True)
+    ch.basic_qos(prefetch_count=1)
+    ch.basic_consume(queue='grading_queue', on_message_callback=callback)
+    print("🤖 Worker sẵn sàng...")
+    ch.start_consuming()
+if __name__ == "__main__":
+    main()
