@@ -1,0 +1,58 @@
+services:
+  db:
+    image: postgres:16
+    container_name: assignment-db
+    environment:
+      POSTGRES_DB: assignment_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: assignment-rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+
+  api:
+    build: ./api
+    container_name: assignment-api
+    environment:
+      PORT: 3000
+      DATABASE_URL: postgres://postgres:postgres@db:5432/assignment_db
+      RABBITMQ_URL: amqp://rabbitmq:5672
+    ports:
+      - "3000:3000"
+    depends_on:
+      - db
+      - rabbitmq
+
+  worker:
+    build: ./worker
+    container_name: grading-worker
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@db:5432/assignment_db
+      RABBITMQ_URL: amqp://rabbitmq:5672
+    depends_on:
+      - db
+      - rabbitmq
+
+  notification:
+    build: ./notification
+    container_name: notification-service
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@db:5432/assignment_db
+      RABBITMQ_URL: amqp://rabbitmq:5672
+      API_INTERNAL_URL: http://api:3000
+    depends_on:
+      - db
+      - rabbitmq
+      - api
+
+volumes:
+  postgres_data:
